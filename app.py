@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, render_template
 from flask_cors import CORS
 import psutil
 import time
@@ -6,6 +6,10 @@ from datetime import datetime
 
 app = Flask(__name__)
 CORS(app)  # Enable CORS for all routes
+
+@app.route('/')
+def home():
+    return render_template('index.html')
 
 @app.route('/api/memory', methods=['GET'])
 def get_memory_usage():

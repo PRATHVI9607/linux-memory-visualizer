@@ -1,0 +1,175 @@
+  <!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Linux Memory Visualizer</title>
+<style>
+  :root{
+    --bg:#ffffff; --panel:#f6f6f6; --muted:#8c8c8c; --text:#111; --strong:#222; --divider:#e6e6e6;
+    --radius:10px; --gap:16px;
+  }
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial; margin:0; background:var(--bg); color:var(--text); font-size:14px}
+  header{height:56px; display:flex; align-items:center; justify-content:space-between; padding:0 20px; border-bottom:1px solid var(--divider)}
+  .container{max-width:1100px; margin:20px auto; padding:0 16px; display:grid; grid-template-columns:2fr 1fr; gap:var(--gap)}
+  .card{background:var(--panel); padding:16px; border-radius:var(--radius); box-shadow: 0 1px 2px rgba(0,0,0,0.03); }
+  .big-stat{font-size:34px; font-weight:700; color:var(--strong)}
+  .muted{color:var(--muted); font-size:13px}
+  .process-table{width:100%; border-collapse:collapse}
+  .process-table th, .process-table td{padding:8px 6px; text-align:left; border-bottom:1px solid var(--divider); font-size:13px}
+  .process-row:focus, .process-row:hover{background:#efefef; outline: none}
+  .controls{display:flex; gap:8px; align-items:center; margin-top:10px}
+  button{background:transparent; border:1px solid var(--divider); padding:6px 10px; border-radius:8px; cursor:pointer}
+  .drawer{position:fixed; right:0; top:56px; bottom:0; width:360px; background:var(--panel); box-shadow:-8px 0 20px rgba(0,0,0,0.06); padding:16px; transform:translateX(100%); transition:transform .22s}
+  .drawer.open{transform:translateX(0)}
+  /* sparkline */
+  svg{width:100%; height:48px; display:block}
+  @media (max-width:900px){ .container{grid-template-columns:1fr} .drawer{width:100%} }
+</style>
+</head>
+<body>
+<header>
+  <div style="font-weight:700; letter-spacing:0.06em;">Linux Memory Visualizer</div>
+  <div class="muted" id="status">Status: —</div>
+</header>
+
+<main class="container">
+  <section class="card" id="memoryCard">
+    <div style="display:flex; justify-content:space-between; align-items:center">
+      <div>
+        <div class="muted">Memory Usage</div>
+        <div class="big-stat" id="memPercent">—%</div>
+      </div>
+      <div class="muted" id="lastUpdate">—</div>
+    </div>
+
+    <div style="margin-top:12px">
+      <svg id="spark" viewBox="0 0 100 20" preserveAspectRatio="none"><polyline points="" fill="none" stroke="#222" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+
+    <div style="display:flex; gap:12px; margin-top:12px; flex-wrap:wrap">
+      <div class="muted">Used: <span id="used">—</span></div>
+      <div class="muted">Available: <span id="avail">—</span></div>
+      <div class="muted">Swap: <span id="swap">—</span></div>
+    </div>
+
+    <div class="controls">
+      <button id="refreshBtn">Refresh</button>
+      <label class="muted">Auto:
+        <input id="autoToggle" type="checkbox" style="margin-left:6px">
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center">
+      <div class="muted">Top Processes</div>
+      <div style="font-size:13px" class="muted">Limit:
+        <select id="limitSel" aria-label="limit">
+          <option>5</option><option selected>10</option><option>20</option>
+        </select>
+      </div>
+    </div>
+
+    <table class="process-table" style="margin-top:8px">
+      <thead><tr><th>PID</th><th>Name</th><th>Mem %</th><th>CPU %</th></tr></thead>
+      <tbody id="procBody"></tbody>
+    </table>
+  </section>
+</main>
+
+<div id="drawer" class="drawer" role="dialog" aria-hidden="true"></div>
+
+<script>
+const API = '';
+const statusEl = document.getElementById('status');
+const memPercent = document.getElementById('memPercent');
+const used = document.getElementById('used');
+const avail = document.getElementById('avail');
+const swap = document.getElementById('swap');
+const lastUpdate = document.getElementById('lastUpdate');
+const spark = document.querySelector('#spark polyline');
+const procBody = document.getElementById('procBody');
+const drawer = document.getElementById('drawer');
+
+async function fetchMemory(){
+  try{
+    const res = await fetch('/api/memory');
+    if(!res.ok) throw new Error('API');
+    const json = await res.json();
+    const p = json.virtual_memory.percent.toFixed(1);
+    memPercent.textContent = p + '%';
+    used.textContent = Math.round(json.virtual_memory.used / (1024*1024)) + ' MB';
+    avail.textContent = Math.round(json.virtual_memory.available / (1024*1024)) + ' MB';
+    swap.textContent = Math.round(json.swap_memory.used / (1024*1024)) + ' MB';
+    lastUpdate.textContent = new Date(json.timestamp).toLocaleTimeString();
+    statusEl.textContent = 'Status: healthy';
+
+    // simple sparkline using history endpoint
+    const hs = await fetch('/api/memory/history?samples=20').then(r=>r.json());
+    const values = hs.history.map(h => h.percent);
+    renderSpark(values);
+  }catch(e){
+    statusEl.textContent = 'Status: offline';
+  }
+}
+
+function renderSpark(values){
+  if(!values || !values.length) return;
+  const w = 100, h=20;
+  const max = Math.max(...values), min = Math.min(...values);
+  const pts = values.map((v,i) => {
+    const x = (i/(values.length-1))*w;
+    const y = h - ((v - min) / (max - min || 1))*h;
+    return `${x},${y}`;
+  }).join(' ');
+  spark.setAttribute('points', pts);
+}
+
+async function fetchProcesses(){
+  const limit = document.getElementById('limitSel').value || 10;
+  const res = await fetch(`/api/processes?limit=${limit}`);
+  if(!res.ok) return;
+  const json = await res.json();
+  procBody.innerHTML = '';
+  json.processes.forEach(p => {
+    const tr = document.createElement('tr');
+    tr.tabIndex = 0;
+    tr.className = 'process-row';
+    tr.innerHTML = `<td>${p.pid}</td><td>${escapeHtml(p.name||'')}</td><td>${(p.memory_percent||0).toFixed(2)}</td><td>${(p.cpu_percent||0).toFixed(2)}</td>`;
+    tr.onclick = () => openProc(p.pid);
+    tr.onkeypress = (e) => { if(e.key === 'Enter') openProc(p.pid); };
+    procBody.appendChild(tr);
+  });
+}
+
+async function openProc(pid){
+  const res = await fetch(`/api/process/${pid}`);
+  if(!res.ok) { drawer.textContent = 'Not found'; drawer.classList.add('open'); return; }
+  const p = await res.json();
+  drawer.innerHTML = `<h3 style="margin-top:0">PID ${p.pid} — ${escapeHtml(p.name)}</h3>
+    <div class="muted">Status: ${escapeHtml(p.status)}</div>
+    <pre style="white-space:pre-wrap; margin-top:12px; font-size:13px">${JSON.stringify(p, null, 2)}</pre>
+    <div style="margin-top:12px"><button onclick="closeDrawer()">Close</button></div>`;
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden','false');
+}
+
+function closeDrawer(){ drawer.classList.remove('open'); drawer.setAttribute('aria-hidden','true'); }
+
+function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+document.getElementById('refreshBtn').addEventListener('click', ()=> { fetchMemory(); fetchProcesses(); });
+document.getElementById('limitSel').addEventListener('change', fetchProcesses);
+
+let autoTimer = null;
+document.getElementById('autoToggle').addEventListener('change', (e)=>{
+  if(e.target.checked){ autoTimer = setInterval(()=>{ fetchMemory(); fetchProcesses(); }, 5000); }
+  else { clearInterval(autoTimer); autoTimer = null; }
+});
+
+fetchMemory(); fetchProcesses();
+</script>
+</body>
+</html>
